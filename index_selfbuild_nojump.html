@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>かんたん録画索引（自作版・ジャンプなし）</title>
+  <style>
+    :root{
+      --bg:#f7f7f9; --card:#fff; --ink:#111; --muted:#666; --border:#e5e7eb; --primary:#111827; --accent:#2563eb;
+      --radius:14px; --gap:14px; --fs:18px; --fs-lg:20px;
+    }
+    *{box-sizing:border-box}
+    html,body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Roboto,"Hiragino Kaku Gothic ProN",Meiryo,sans-serif;font-size:var(--fs)}
+    header{position:sticky;top:0;z-index:20;background:var(--card);border-bottom:1px solid var(--border);padding:12px var(--gap)}
+    h1{margin:0 0 6px 0;font-size:22px}
+    .filebar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+    .btn{padding:10px 14px;border-radius:999px;border:2px solid var(--border);background:#fff;cursor:pointer;font-size:var(--fs)}
+    .btn.primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+    .btn.ghost{background:transparent;border:0;color:var(--accent)}
+    input[type="file"]{font-size:16px}
+    .controls{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap);margin-top:8px}
+    input[type="text"],input[type="number"],input[type="date"],select{width:100%;padding:12px;border-radius:var(--radius);border:2px solid var(--border);background:#fff;font-size:var(--fs)}
+    .pill{display:inline-block;margin-left:6px;padding:2px 10px;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;border-radius:999px;font-size:12px}
+    .stats{color:var(--muted);font-size:16px;margin:10px var(--gap)}
+    main{padding:var(--gap)}
+    .card{background:var(--card);border:2px solid var(--border);border-radius:18px;padding:14px;margin-bottom:10px;box-shadow:0 1px 0 rgba(0,0,0,.03)}
+    .card h3{margin:0 0 8px 0;font-size:var(--fs-lg)}
+    .meta{font-size:16px;color:#444;display:flex;flex-wrap:wrap;gap:10px}
+    .notes{margin-top:6px}
+    .help{color:#333;line-height:1.7}
+    .hidden{display:none!important}
+    /* High contrast */
+    .contrast body{background:#000;color:#fff}
+    .contrast header,.contrast .card{background:#000;border-color:#666}
+    .contrast input,.contrast select{background:#000;color:#fff;border-color:#777}
+    .contrast .btn{background:#000;color:#fff;border-color:#888}
+    .contrast .btn.primary{background:#fff;color:#000;border-color:#fff}
+    @media(max-width:760px){.controls{grid-template-columns:1fr}}    
+  </style>
+</head>
+<body>
+  <header>
+    <h1>かんたん録画索引（自作版・ジャンプなし）</h1>
+    <div class="filebar">
+      <input id="fileInput" type="file" accept=".csv,.json" aria-label="データを読み込む" />
+      <button class="btn" id="btnSave">データを保存</button>
+      <button class="btn" id="btnClear">保存データを消す</button>
+      <button class="btn" id="btnPrint">印刷</button>
+      <button class="btn" id="btnContrast">高コントラスト</button>
+    </div>
+    <div class="controls">
+      <div>
+        <label>キーワード（番組名・キャスト・備考に部分一致）</label>
+        <input id="q" type="text" placeholder="例：ロミオ 明日海 旅番組" />
+      </div>
+      <div>
+        <label>ディスク番号（例: 1〜74）</label>
+        <input id="disc" type="number" min="1" step="1" placeholder="例: 12" />
+      </div>
+      <div>
+        <label>並び順</label>
+        <select id="sort">
+          <option value="disc-asc">ディスク番号→昇順</option>
+          <option value="disc-desc">ディスク番号→降順</option>
+          <option value="title-asc">タイトル→あいうえお順</option>
+          <option value="title-desc">タイトル→逆順</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <p class="stats"><span id="statCount">0</span> 件ヒット（全 <span id="statTotal">0</span> 件）</p>
+  <main>
+    <div id="results"></div>
+    <details style="margin-top:10px">
+      <summary>このアプリについて（自作向けメモ）</summary>
+      <div class="help">
+        <p>・CSV列は <code>disc,year,troupe,title,cast,notes</code> を推奨。日本語ヘッダー（ディスク/年/組/タイトル/出演/メモ）でも可。</p>
+        <p>・読み込んだデータはブラウザに保存され、次回自動で復元されます（localStorage）。</p>
+        <p>・ひらがな/カタカナ/全半角はゆるく同一視して検索します。</p>
+      </div>
+    </details>
+  </main>
+
+  <script>
+    const $ = (q)=>document.querySelector(q);
+    const byId = (id)=>document.getElementById(id);
+
+    // かな正規化（ひらがな⇔カタカナ、全角半角、空白除去）
+    function toKanaBase(s){
+      if(!s) return "";
+      // 半角英数→全角
+      s = s.replace(/[!-~]/g, ch=>String.fromCharCode(ch.charCodeAt(0)+0xFEE0));
+      // カタカナ→ひらがな
+      s = s.replace(/[ァ-ン]/g, ch=>String.fromCharCode(ch.charCodeAt(0)-0x60));
+      return s.replace(/\s+/g, "");
+    }
+
+    // 簡易CSVパーサ（ダブルクォート対応）
+    function parseCSV(str){
+      const lines = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter(l=>l.trim()!=="");
+      if(!lines.length) return [];
+      const header = lines[0].split(",").map(h=>h.trim());
+      const rows = [];
+      for(let i=1;i<lines.length;i++){
+        const line = lines[i];
+        const cells=[]; let cur="", inQ=false;
+        for(let j=0;j<line.length;j++){
+          const ch=line[j];
+          if(ch=='"'){
+            if(inQ && line[j+1]=='"'){ cur+='"'; j++; }
+            else inQ=!inQ;
+          } else if(ch=="," && !inQ){ cells.push(cur); cur=""; }
+          else cur+=ch;
+        }
+        cells.push(cur);
+        const obj={}; header.forEach((h,idx)=>obj[h]= (cells[idx]||"").trim());
+        rows.push(obj);
+      }
+      return rows;
+    }
+
+    function normalize(rec){
+      const n={};
+      n.disc = Number(rec.disc ?? rec.Disc ?? rec.ディスク ?? 0) || 0;
+      n.year = (rec.year ?? rec.Year ?? rec.年 ?? "").trim();
+      n.troupe = (rec.troupe ?? rec.Troupe ?? rec.組 ?? "").trim();
+      n.title = (rec.title ?? rec.Title ?? rec.タイトル ?? "").trim();
+      n.cast = (rec.cast ?? rec.Cast ?? rec.出演 ?? "").trim();
+      n.notes = (rec.notes ?? rec.Notes ?? rec.メモ ?? "").trim();
+      n._blob = toKanaBase([n.title,n.cast,n.notes,n.troupe].join(" "));
+      return n;
+    }
+
+    let DATA=[]; // normalized records
+
+    function setStats(list){ byId('statCount').textContent=list.length; byId('statTotal').textContent=DATA.length; }
+
+    function render(list){
+      const root = byId('results');
+      root.innerHTML='';
+      if(!list.length){ root.innerHTML='<p style="color:#666">該当なし。条件をゆるめてください。</p>'; return; }
+      for(const r of list){
+        const card=document.createElement('div');
+        card.className='card';
+        card.innerHTML = `
+          <h3>${r.title || '（無題）'}
+            <span class="pill">Disc ${r.disc}</span>
+            ${r.troupe?`<span class="pill">${r.troupe}</span>`:''}
+            ${r.year?`<span class="pill">${r.year}</span>`:''}
+          </h3>
+          <div class="meta">
+            <span>出演: ${r.cast||'-'}</span>
+          </div>
+          ${r.notes?`<div class="notes">メモ: ${r.notes}</div>`:''}
+        `;
+        root.appendChild(card);
+      }
+    }
+
+    function apply(){
+      const q = byId('q').value.trim();
+      const qk = toKanaBase(q);
+      const disc = byId('disc').value.trim();
+      const sort = byId('sort').value;
+
+      let out = DATA.filter(r=>{
+        if(qk && !r._blob.includes(qk)) return false;
+        if(disc && Number(disc)!==r.disc) return false;
+        return true;
+      });
+
+      out.sort((a,b)=>{
+        switch(sort){
+          case 'disc-desc': return b.disc - a.disc;
+          case 'title-asc': return a.title.localeCompare(b.title,'ja');
+          case 'title-desc': return b.title.localeCompare(a.title,'ja');
+          default: return a.disc - b.disc; // disc-asc
+        }
+      });
+
+      render(out); setStats(out); saveState();
+    }
+
+    // state persistence (very simple)
+    function saveState(){ try{ localStorage.setItem('bridx:data', JSON.stringify(DATA)); }catch(e){} }
+    function loadState(){ try{ const v=localStorage.getItem('bridx:data'); if(v){ DATA = JSON.parse(v); } }catch(e){} }
+
+    // File input
+    byId('fileInput').addEventListener('change', async (e)=>{
+      const file = e.target.files?.[0];
+      if(!file) return;
+      const text = await file.text();
+      let rows=[];
+      try{
+        if(file.name.endsWith('.json')){ const arr=JSON.parse(text); if(Array.isArray(arr)) rows=arr; }
+        else{ rows = parseCSV(text); }
+      }catch(err){ alert('読み込み失敗: '+err.message); return; }
+      DATA = rows.map(normalize);
+      apply();
+    });
+
+    byId('btnPrint').addEventListener('click',()=>window.print());
+    byId('btnClear').addEventListener('click',()=>{ localStorage.removeItem('bridx:data'); location.reload(); });
+    byId('btnSave').addEventListener('click',saveState);
+    byId('btnContrast').addEventListener('click',()=>{ document.documentElement.classList.toggle('contrast'); });
+
+    ['q','disc','sort'].forEach(id=>{ const el=byId(id); el.addEventListener('input', apply); el.addEventListener('change', apply); });
+
+    // bootstrap
+    (function init(){
+      loadState();
+      if(DATA.length===0){
+        // 小さなデモデータ
+        DATA = [
+          {disc:2, year:'2013', troupe:'花組', title:'ロミオとジュリエット', cast:'明日海りお 花乃まりあ', notes:'ショー Dream chaser'},
+          {disc:3, year:'2010', troupe:'月組', title:'NOW! ZOOM ME!!', cast:'北翔海莉', notes:'105期初舞台'},
+          {disc:10, year:'2021', troupe:'花組', title:'the Fascination!', cast:'柚香光', notes:'レビュー'}
+        ].map(normalize);
+      }
+      apply();
+    })();
+  </script>
+</body>
+</html>
